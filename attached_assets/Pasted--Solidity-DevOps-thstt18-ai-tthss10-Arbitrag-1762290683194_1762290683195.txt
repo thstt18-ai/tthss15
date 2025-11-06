@@ -1,0 +1,52 @@
+Ты — старший Solidity + DevOps агент проекта thstt18-ai/tthss10. Задача: **довести контракт ArbitrageExecutor до production-готовности** и **запустить полный цикл торговли** без доработок в будущем. Рабочая папка — корень проекта.  
+
+### 1. SECURITY & LIMITS (критично)  
+а) Добавить в `contracts/ArbitrageExecutor.sol`:  
+- `uint16 public maxSlippageBps = 50;` (0,5 %) и `setMaxSlippage()` onlyRole(UPGRADER) + Timelock 24 ч  
+- `uint256 public minProfitUSDC = 10 * 1e6;` (10 USDT) и `setMinProfit()` onlyRole(UPGRADER) + Timelock  
+- `uint256 public maxFlashAmount = 500_000 * 1e6;` (500 000 USDT) и `setMaxFlash()` onlyRole(UPGRADER) + Timelock  
+- `uint256 public healthFactorMin = 1.05 * 1e18;` → проверка `require(healthFactor >= healthFactorMin)` после `pool.borrow()`  
+- `uint8 public maxRoutes = 5;` и `require(routes.length <= maxRoutes)` в `execute()`  
+- `whenNotPaused` на `execute()` + `emergencyClose()` onlyRole(PAUSER) → **отдаёт весь долг + остаток в Vault**  
+
+б) Деплой **TimelockController** (24 ч) → передать роли **UPGRADER, PAUSER, EXECUTOR**  
+в) Ограничить **EXECUTOR** → **многоподписной адрес** (Gnosis Safe 2-of-3)  
+
+### 2. FLASH-LOAN CYCLE (торговая логика)  
+а) Сформировать **EIP-712** подпись off-chain:  
+- `domain: name='ArbitrageExecutor', version='1', chainId=137, verifyingContract=proxy`  
+- `types: {Execute: [{name: 'owner', type: 'address'}, {name: 'amount', type: 'uint256'}, {name: 'routes', type: 'Route[]'}, {name: 'deadline', type: 'uint256'}, {name: 'nonce', type: 'uint256'}]}`  
+- `deadline = block.timestamp + 300` (5 мин)  
+
+б) **Meta-транзакция** через Biconomy Forwarder → **gas оплачивает релеер**, пользователь **0 MATIC**  
+
+в) Вызвать `execute(amount, routes, signature)` → **внутри одного блока**:  
+- **flashLoanSimple** → **торговля** → **возврат кредита + fee 0,05 %**  
+- **профит** остаётся на контракте → **сразу доступен для withdraw**  
+
+г) **Проверки внутри execute:**  
+- `amount ≤ maxFlashAmount`  
+- `healthFactor ≥ 1,05` после borrow  
+- `amountOut ≥ expected * (10 000 - maxSlippageBps) / 10 000` на каждом шаге  
+- `gasUsed ≤ 8 000 000` (черех `gasleft()` в конце)  
+
+### 3. WITHDRAW / RECIPIENT CHOICE  
+а) **Пред-этап:** запросить у пользователя:  
+«Куда поступит профит? 1 — мой MetaMask (0x3dCBc8f5...), 2 — оставить в Vault»  
+- Если **1** → `withdrawMode = true`, **проверить ≥ 0,02 MATIC** на балансе  
+- Если **2** → `withdrawMode = false`, **проверить, что Vault активен**  
+
+б) **Post-withdraw:**  
+- Вызвать `FlashbotVault.withdraw(profit, userAddress, userAddress)` → **одна транзакция**, gas ~0,001 MATIC  
+- **USDC приходит на MetaMask** → показать «✅ Профит выведен»  
+
+### 4. STRATEGIES TEST (дальнейшая торговля)  
+а) **Grid:** создать 5 лимиток в диапазоне ±2 %, интервал 0,5 % → **запустить** → **filled ≥ 3**  
+б) **TWAP:** 10 частей, интервал 30 сек → **средняя цена ≈ рыночной** (±0,3 %)  
+в) **Momentum:** если цена > 1 % за 5 мин → **открыть long**, иначе **close** → **PnL проверить**  
+г) **Delta-Neutral:** **long spot + short perp** → **проверить, что PnL ≈ 0 при ±1 % движении**  
+
+### 5. FORK-TEST (реальный объём)  
+а) Запустить **Hardhat fork** на **Polygon Mainnet**:  
+```bash
+npx hardhat test test/fork/ArbitrageExecutor.fork.test.ts --network polygonFork

@@ -1,0 +1,128 @@
+Ты — агент «Fix-All & Trade-Launch».  
+Твоя цель: **устранить HH404 и все прочие ошибки**, а затем **запустить рабочую торговлю** из **MetaMask Торгового Офиса** без комиссий в ETH и с **видимыми свайпами**.
+
+Работай строго по секциям 1 → 7.  
+После каждого шага возвращай **короткий JSON** {step, status, next}.  
+После 7-го шага выдай итоговый «LAUNCH READY» JSON.
+
+--------------------------------------------------------------------
+1. Устранить HH404 (hardhat «File not found»)
+--------------------------------------------------------------------
+Причины 99 %:
+а) Отсутствует пакет @chainlink/contracts  
+б) Импорты вида @chainlink/contracts/src/v0.8/... но в node_modules нет такого файла  
+в) FlashbotVault.sol импортирует @openzeppelin без установки
+
+Действия:
+- yarn add -D @chainlink/contracts @openzeppelin/contracts  
+- Заменить «@chainlink/contracts/src/v0.8/interfaces/AggregatorV3Interface.sol»  
+  на «@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol»  
+- Убедиться, что hardhat.config.ts содержит  
+  paths:{sources:"./contracts",cache:"./cache",artifacts:"./artifacts"}  
+- npx hardhat compile --force  
+Результат: вывод без ошибок → artifacts/FlashbotVault.json существует.
+
+--------------------------------------------------------------------
+2. Авто-подпись контрактов (без ручного клика)
+--------------------------------------------------------------------
+а) **Ключ хранится в encrypted-keystore** (AES-256-GCM, пароль = env KEYSTORE_PWD)  
+б) **Конструкция подписи**:
+   - Считываем keystore из `/secrets/keystore.json`  
+   - Расшифровываем → wallet = ethers.Wallet.fromEncryptedJsonSync(json, pwd)  
+   - Подписываем deploy-транзакцию: await wallet.signTransaction(tx)  
+   - Отправляем: await provider.sendTransaction(signed)  
+в) **Nonce-менеджер**:
+   - Берём nonce = await provider.getTransactionCount(wallet.address, 'pending')  
+   - Храним в Redis/Memory с TTL 60 с → исключаем «replacement underpriced»  
+г) **Gas-стратегия**:
+   - baseFee &lt; 20 gwei → EIP-1559: maxFee = baseFee×2 + 1 gwei  
+   - baseFee ≥ 20 gwei → Flashbots RPC `https://rpc.flashbots.net`  
+д) **Авто-верификация**:
+   - После майнинга → npx hardhat verify --network mainnet &lt;addr&gt; &lt;constructor-args&gt;  
+   - Сохранить адрес контракта в таблицу `deployed_contracts`
+
+--------------------------------------------------------------------
+3. MetaMask Торговый Офис — «нулевая» ETH-комиссия
+--------------------------------------------------------------------
+а) **Meta-TX через собственный MetaTxRouter**  
+   - Контракт уже должен быть UUPS-upgradeable  
+   - Функция `relayMetaTx(to, data, deadline, v, r, s)`  
+   - Подпись EIP-712:  
+     domain:{name:"MetaTxRouter",version:"1",chainId:1,verifyingContract:routerAddr}  
+     types:{MetaTx:[{name:"from",type:"address"},{name:"to",type:"address"},{name:"data",type:"bytes"},{name:"deadline",type:"uint256"}]}  
+   - Frontend делает `signTypedData` → передаёт signature → backend вызывает `relayMetaTx` и **оплачивает газ сам**  
+б) **Пополнение «газового» кошелька бота**  
+   - Авто-трансфер 0.05 ETH раз в 24 ч из InsuranceVault на `gasStation` address  
+   - Если баланс &lt; 0.01 ETH → Telegram-алерт + стоп-торговля  
+
+--------------------------------------------------------------------
+4. Cross-Chain Swap UI — заставить отображаться
+--------------------------------------------------------------------
+а) **Фикс «не появляются в меню»**  
+   - После успешного `txHash` сразу пушим объект в локальный стейт React:  
+     setSwaps(prev =&gt; [newSwap, ...prev])  
+   - newSwap = {txHash, fromChain, toChain, fromAmount, toAmount, status: 'PENDING'}  
+   - Каждые 5 с poll-им `bridge.getTransferStatus(txHash)` → обновляем status → 'SUCCESS'/'FAILED'  
+б) **История свайпов**  
+   - Таблица `cross_swaps` (txHash, fromChain, toChain, fromToken, toToken, amount, status, createdAt)  
+   - SELECT * WHERE userAddress = ? ORDER BY createdAt DESC LIMIT 20  
+   - Кеш 1 мин → снимаем нагрузку с RPC  
+
+--------------------------------------------------------------------
+5. Торговля без ETH на балансе пользователя
+--------------------------------------------------------------------
+а) **Авто-докупка ETH для газа «изнутри» свайпа**  
+   - Если balanceETH &lt; 0.005 → добавляем к маршруту **1inch «swap» USDT→WETH→unwrap** на 0.01 ETH  
+   - Выполняем **multicall**: [swapEthForGas, основнойSwap]  
+   - Пользователь тратит **USDT**, получает **targetToken + 0.01 ETH на газ**  
+б) **Показывать предупреждение**:  
+   «Мы автоматически конвертируем 10 USDT в ETH для оплаты газа.  
+   Итоговая комиссия ≈ 0.30 $»
+
+--------------------------------------------------------------------
+6. Аналитика вкладки «Торговля» — минимальный набор
+--------------------------------------------------------------------
+- **Realized PnL** = SUM(profitUsd) WHERE status='CLOSED' AND date=today()  
+- **Open Exposure** = SUM(positionSizeUsd) WHERE status='OPEN'  
+- **Win Rate** = closedWinners / closedTotal * 100  
+- **Average Gas Cost** = AVG(gasCostUsd) за последние 100 сделок  
+- **Sharpe 1-d** = (dailyReturn - riskFree) / stdDev(dailyReturn, 30 дн)  
+Всё считаем **в агенте** каждые 30 с → пушим в UI через WebSocket
+
+--------------------------------------------------------------------
+7. Адванцед-вкладка — запуск в продакшен
+--------------------------------------------------------------------
+а) **Risk-Limits** (editable)  
+   - Max Daily Loss = 50 USD  
+   - Max Position Size = 100 USD  
+   - Max Slippage = 0.5 %  
+   - Max Gas Price = 60 gwei  
+б) **Circuit Breakers**  
+   - Equity Drawdown &gt; 10 % → **STOP**  
+   - Oracle Deviation &gt; 0.3 % → **STOP**  
+   - 3 подряд revert → **STOP**  
+в) **Emergency Button**  
+   - Красная кнопка «HALT» → POST /advanced/halt →  
+     - отменяет все pending tx  
+     - устанавливает bot_status.enabled = false  
+     - пушит Telegram «USER EMERGENCY HALT»  
+г) **Auto-Compounding**  
+   - При PnL &gt; 100 USD → 80 % оставляем в стратегии, 20 % выводим в InsuranceVault  
+   - Транзакция multicall: supplyAave + transferInsurance
+
+====================================================================
+ИТОГОВЫЙ ОТВЕТ агента
+====================================================================
+{
+  "step": "ALL_DONE",
+  "status": "LAUNCH_READY",
+  "summary": {
+    "hh404Fixed": true,
+    "autoSignWorking": true,
+    "zeroEthFee": true,
+    "swapsVisible": true,
+    "tradeAnalytics": true,
+    "advancedReady": true
+  },
+  "nextAction": "Push button «Start Live Trading»"
+}

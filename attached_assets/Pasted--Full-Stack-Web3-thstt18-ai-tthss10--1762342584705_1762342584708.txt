@@ -1,0 +1,87 @@
+Ты — старший Full-Stack + Web3 агент проекта thstt18-ai/tthss10. Задача: **внедрить систему авторизации без регистрации (временно отключена)**, **красивую страницу логина**, **разделы «Пользователи» и «Аккаунт»**, **защищённый keystore-file с экспортом/импортом в настройках + ввод пароля перед использованием» и **провести полную пред-торговую проверку состояния контракта + корректировки подписи автодеплоя без ошибок» для успешного подписания контракта с минимальной ценой. Рабочая папка — корень проекта.  
+
+### 0. ПРЕ-ТОРГОВАЯ ПРОВЕРКА (до авторизации)  
+а) **Читаем состояние контракта:**  
+- **Баланс USDT:** `ArbitrageExecutor.getContractBalance()` → **показываем в UI**  
+- **Health Factor:** `ArbitrageExecutor.getHealthFactor()` → **≥ 1,05**  
+- **Max Flash Amount:** `ArbitrageExecutor.maxFlashAmount()` → **≥ выбранной суммы**  
+- **Gas Price:** **≤ 50 gwei** (иначе предупреждение)**  
+- **Is Signed:** `ArbitrageExecutor.isSigned(user)` → **если false → показываем кнопку «Подписать контракт»**  
+
+б) **Корректировки подписи автодеплоя:**  
+- **Добавить в `contracts/ArbitrageExecutor.sol`:**  
+  - `mapping(address => bool) public isSigned;`  
+  - `function signContract() external { require(!isSigned[msg.sender], "Already signed"); isSigned[msg.sender] = true; emit ContractSigned(msg.sender); }`  
+  - **Модификатор `onlySigned`** → **использовать в `execute()`**  
+- **EIP-712 подпись off-chain:**  
+  - **Domain:** `name='ArbitrageExecutor', version='1', chainId=137, verifyingContract=proxy`**  
+  - **Types:** `{Sign: [{name: 'owner', type: 'address'}, {name: 'nonce', type: 'uint256'}, {name: 'deadline', type: 'uint256'}]}`  
+  - **Deadline:** `block.timestamp + 300` (5 мин)**  
+  - **MetaMask показывает «Sign»** → **0 газа**  
+
+### 1. СИСТЕМА АВТОРИЗАЦИИ (без регистрации, временно)  
+а) **База данных:**  
+- **Таблица `users`** → `id, username, password_hash, role, created_at, updated_at`**  
+- **Создать администратора по умолчанию:** **username: `admin`, password: `admin` (bcrypt-hash), role: `admin`**  
+- **Регистрация временно отключена** → **POST /api/auth/register** возвращает `403 Forbidden`**  
+
+б) **Backend API (Express):**  
+- **POST /api/auth/login** → **вход по username + password** → **возвращает JWT-токен`**  
+- **POST /api/auth/logout** → **очистка токена`**  
+- **POST /api/auth/change-password** → **смена пароля (только авторизованный)`**  
+- **GET /api/users** → **список пользователей (только admin)`**  
+- **POST /api/users/create** → **создание пользователя (только admin)`**  
+
+### 2. КРАСИВАЯ СТРАНИЦА ЛОГИНА (минимум текста)  
+а) **Файл:** `client/src/pages/Login.tsx`**  
+- **Фон:** **градиент #0f0c29 → #302b63 → #24243e` (или **Unsplash фон`)**  
+- **Центральная карточка:** **размытый фон + тень`**  
+- **Поля:** **username** и **password** (type=password) → **иконки Lucide`**  
+- **Кнопка:** «Войти» → **градиентная + hover-эффект`**  
+- **Нижняя ссылка:** «Забыли пароль?» → **переход на смену пароля`**  
+- **Ниже:** «Войти без пароля» → **переход на раздел «Настройки» (если контракт подписан`)`**  
+
+### 3. РАЗДЕЛ «ПОЛЬЗОВАТЕЛИ» (только admin)  
+а) **Файл:** `client/src/pages/Admin/Users.tsx`**  
+- **Таблица:** **username, role, created_at, действия`**  
+- **Кнопки:** «Сменить пароль», «Удалить» (только admin`)`**  
+- **Модальное окно:** «Сменить пароль» → **поля: старый пароль + новый пароль + подтверждение`**  
+
+### 4. РАЗДЕЛ «АККАУНТ» (любой авторизованный)  
+а) **Файл:** `client/src/pages/Account.tsx`**  
+- **Карточка:** **имя пользователя, роль, дата создания`**  
+- **Кнопка:** «Сменить пароль» → **модальное окно: старый пароль + новый пароль + подтверждение`**  
+- **Кнопка:** «Выйти» → **очистка токена + переход на логин`**  
+
+### 5. ЗАЩИЩЁННЫЙ КЕЙСТОРЕ (настройки)  
+а) **Раздел «Настройки → Ключи»:**  
+- **Кнопка «Экспорт keystore»** → **скачать `encrypted.keystore.json` (без пароля`)`**  
+- **Кнопка «Импорт keystore»** → **загрузить файл + ввести пароль** → **расшифровать и сохранить`**  
+- **Ввод пароля перед каждым вызовом контракта** → **модальное окно «Введите пароль»`**  
+
+б) **Шифрование:**  
+- **AES-256-GCM** через **crypto-js** или **Node.js crypto`**  
+- **Пароль:** **12+ символов**, вводится вручную, **никогда не хранится`**  
+
+### 6. BACKEND API (дополнения)  
+а) **POST /api/auth/change-password** → **смена пароля (только авторизованный`)`**  
+б) **POST /api/keystore/export** → **экспорт keystore (только авторизованный`)`**  
+в) **POST /api/keystore/import** → **импорт keystore (только авторизованный`)`**  
+г) **GET /api/keystore/status** → **есть ли keystore у пользователя`**  
+
+### 7. BACKEND API (проверка контракта)  
+а) **GET /api/contract/pre-check** → **возвращает { isSigned: bool, balance: uint256, healthFactor: uint256, maxFlash: uint256, gasPrice: uint256, minProfit: uint256 }`**  
+б) **POST /api/contract/sign** → **вызов `signContract()`** → **возвращает { success: true }`**  
+
+### 8. FRONTEND UI (проверка контракта)  
+а) **Страница «Проверка контракта»** → **показывает:**  
+- **Баланс контракта** (USDT)  
+- **Health Factor** (≥ 1,05)  
+- **Max Flash Amount** (≥ выбранной суммы)  
+- **Gas Price** (≤ 50 gwei)  
+- **Кнопка «Подписать контракт»** → **одно окно MetaMask «Sign»** → **0 газа`**  
+
+### 9. FORK-TEST (проверка реального объёма)  
+а) **Hardhat fork на Polygon Mainnet:**  
+```bash
+npx hardhat test test/fork/ContractTrading.fork.test.ts --network polygonFork

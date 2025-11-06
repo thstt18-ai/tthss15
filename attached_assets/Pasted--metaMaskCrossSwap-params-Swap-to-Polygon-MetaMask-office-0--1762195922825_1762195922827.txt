@@ -1,0 +1,155 @@
+Создай функцию metaMaskCrossSwap(params) для кнопки «Swap to Polygon» в MetaMask-office:
+
+0. Типы данных
+type Params = {
+  currencyFrom: 'USDT' | 'POL',   // токен в Ethereum
+  amountHuman: string,            // 1.5
+  currencyTo: 'USDC' | 'USDT' | 'MATIC', // токен в Polygon
+  slippage: number,               // 0.5 (%)
+  userAddress: string,            // MetaMask
+}
+
+1. Константы
+Ethereum
+  USDT = 0xdAC17F958D2ee523a2206206994597C13D831ec7
+  POL  = 0x455e53CBB86018ac2B8092FdCd39d8444aFFC3F3
+  CHAIN_ID = 1
+
+Polygon
+  USDC = 0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174
+  USDT = 0xc2132D05D31c914a87C6611C10748AEb04B58e8F
+  MATIC= 0x0000000000000000000000000000000000001010
+  CHAIN_ID = 137
+
+SquidRouter (Axelar)
+  BASE_URL = 'https://api.squidrouter.com/v1/route'
+  INTEGRATOR_ID = 'your-site' // берём из кабинета Squid
+
+2. Проверки до вызова API
+а) Подключена Ethereum ?  
+   await window.ethereum.request({method: 'eth_chainId'}) === '0x1'  
+   Нет → вызвать  
+   await window.ethereum.request({
+     method: 'wallet_switchEthereumChain',
+     params: [{chainId: '0x1'}]
+   })
+
+б) Баланс токена ≥ amountHuman  
+   const contract = new ethers.Contract(tokenAddr, ERC20_ABI, provider)
+   const bal = await contract.balanceOf(userAddress)
+   if (bal &lt; parseUnits(amountHuman, decimals)) throw 'BALANCE_TOO_LOW'
+
+в) Allowance ≥ amountHuman  
+   const swapper = '0xce16F69375520ab01377ce7B88f5BA8C48F8D666' // Squid-Ethereum
+   const allowed = await contract.allowance(userAddress, swapper)
+   if (allowed &lt; amount) {
+     // строим approve tx
+     const approveTx = await contract.populateTransaction.approve(
+       swapper,
+       ethers.constants.MaxUint256
+     )
+     const signed = await window.ethereum.request({
+       method: 'eth_sendTransaction',
+       params: [approveTx]
+     })
+     await provider.waitForTransaction(signed)
+   }
+
+3. Получаем маршрут у Squid
+POST https://api.squidrouter.com/v1/route
+{
+  "fromChain": "1",
+  "toChain": "137",
+  "fromToken": currencyFrom==='USDT' ? USDT_ETH : POL_ETH,
+  "toToken": currencyTo==='USDC' ? USDC_POLY : currencyTo==='USDT' ? USDT_POLY : MATIC_POLY,
+  "fromAmount": parseUnits(amountHuman, decimals).toString(),
+  "slippageConfig": { "slippage": slippage, "slippageType": "MANUAL" },
+  "fromAddress": userAddress,
+  "toAddress": userAddress,
+  "enableForecall": true,
+  "integratorId": INTEGRATOR_ID
+}
+
+Ответ:
+{
+  "route": {
+    "transactionRequest": {
+      "data": "0x...",
+      "to": "0xce16F69375520ab01377ce7B88f5BA8C48F8D666",
+      "value": "0",
+      "gasLimit": "180000",
+      "gasPrice": "25000000000"
+    },
+    "estimate": {
+      "toAmount": "1478000",  // wei целевого токена
+      "toAmountMin": "1473000",
+      "gasCosts": [{ "token": "ETH", "amount": "420000000000000" }]
+    }
+  }
+}
+
+4. Подпись через MetaMask
+const tx = route.transactionRequest
+tx.gasLimit = ethers.BigNumber.from(tx.gasLimit).mul(110).div(100) // +10 %
+tx.gasPrice = ethers.BigNumber.from(tx.gasPrice) // EIP-1559 не требуется у Squid
+
+const txHash = await window.ethereum.request({
+  method: 'eth_sendTransaction',
+  params: [{
+    from: userAddress,
+    to: tx.to,
+    data: tx.data,
+    gasLimit: tx.gasLimit.toHexString(),
+    gasPrice: tx.gasPrice.toHexString(),
+    value: tx.value
+  }]
+})
+
+5. Ожидание подтверждения
+await provider.waitForTransaction(txHash, 1) // 1 conf
+
+6. Авто-переключение на Polygon
+await window.ethereum.request({
+  method: 'wallet_switchEthereumChain',
+  params: [{chainId: '0x89'}]
+})
+
+7. Показ баланса целевого токена
+const targetContract = new ethers.Contract(targetToken, ERC20_ABI, polygonProvider)
+const newBal = await targetContract.balanceOf(userAddress)
+return {
+  success: true,
+  txHash,
+  fromChain: 'Ethereum',
+  toChain: 'Polygon',
+  fromAmount: amountHuman,
+  fromCurrency: currencyFrom,
+  toAmount: ethers.utils.formatUnits(newBal, targetDecimals),
+  toCurrency: currencyTo,
+  gasCostEth: ethers.utils.formatEther(route.estimate.gasCosts[0].amount)
+}
+
+8. Обработка ошибок MetaMask
+- 4001 → "USER_REJECTED"  
+- -32603 → "INSUFFICIENT_FUNDS" (показываем кнопку «Top up ETH»)  
+- -32602 → "INVALID_PARAMS" (логируем полный tx и прерываем)  
+- RPC_TIMEOUT → retry с другого RPC (Alchemy, DRPC, Ankr)
+
+9. Лимиты и безопасность
+- Максимум 5 000 USD за 1 swap (лимит Squid)  
+- Slippage ≥ 0.5 % запрещено уменьшать без чек-бокса юзера  
+- Ключ MetaMask не экспортируем, не сохраняем  
+- После успеха показываем кнопку «Swap more» и обновляем баланс без перезагрузки страницы
+
+10. UX-текст на кнопке
+«Swap 10 USDT → Polygon USDC in 1 click»  
+(динамически подставлять amount и валюты)
+
+Готово: вызов
+await metaMaskCrossSwap({
+  currencyFrom: 'USDT',
+  amountHuman: '10',
+  currencyTo: 'USDC',
+  slippage: 0.5,
+  userAddress: await signer.getAddress()
+})

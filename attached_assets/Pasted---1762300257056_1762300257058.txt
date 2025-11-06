@@ -1,0 +1,67 @@
+Промпт для ИИ-агента: «Устранить самописное списание при неподписанном контракте и сделать автодеплой подписным»  
+(одна строка, копировать целиком)
+
+```text
+Ты — старший DevOps/Web3 агент проекта thstt18-ai/tthss10. Задача: **устранить ситуацию, при которой баланс списывается, а контракт не был автоподписан**, и **сделать автодеплой подписным** — **списание происходит только после успешной подписи**. Рабочая папка — корень проекта.  
+
+### 0. ПРЕД-УСЛОВИЕ (автодеплой подписан?)  
+а) **Проверить, был ли контракт подписан:**  
+- **Читаем `ArbitrageExecutor.isSigned(userAddress)`** (добавь метод, если нет)  
+- **Если `false`** → **вызвать `signContract()`** → **MetaMask показывает «Sign» (EIP-712)**  
+- **Если `true`** → **переходим к списанию**  
+
+б) **Добавить в `contracts/ArbitrageExecutor.sol`:**  
+```solidity
+mapping(address => bool) public isSigned;
+function signContract() external {
+    require(!isSigned[msg.sender], "Already signed");
+    isSigned[msg.sender] = true;
+    emit ContractSigned(msg.sender);
+}
+```  
+
+### 1. АВТОДЕПЛОЙ (4 шага) — **только после подписи**  
+а) **Шаг 0: «Проверка подписи»**  
+- **Backend** читает `isSigned(userAddress)` → **если false** → **возвращает флаг `needSign: true`**  
+- **Frontend** показывает **кнопку «Подписать контракт»** → **одно окно MetaMask «Sign»**  
+
+б) **Шаг 1: «Автоподпись»**  
+- **EIP-712 подпись** → **MetaMask показывает «Sign»** (без газа)  
+- **После успеха** → **isSigned = true** → **переход к списанию**  
+
+в) **Шаг 2: «Автоподлой»**  
+- **Вызвать `flashLoanSimple(amount)`** → **торговля** → **возврат кредита + 0,05 % fee**  
+- **Профит остаётся на контракте**  
+
+г) **Шаг 3: «Выбор получения»**  
+- **3 кнопки:**  
+  - «Зачислить на контракт» → **ничего не переводим** → **профит в Vault**  
+  - «Оставить на балансе» → **Vault.withdraw(profit, user, user)** → **USDC на MetaMask**  
+  - «Отправить обратно» → **то же, что и выше**  
+
+### 2. BACKEND ЛОГИКА (server/routes.ts)  
+а) **POST /api/contract/check-sign** → **возвращает { needSign: boolean, isSigned: boolean }**  
+б) **POST /api/contract/sign** → **вызов `signContract()`** → **возвращает { success: true }`**  
+в) **POST /api/contract/execute** → **только если `isSigned == true`** → **иначе 403 «Contract not signed»`**  
+
+### 3. FRONTEND ЛОГИКА (client/src/pages/AutoDeploy.tsx)**  
+а) **При открытии страницы:**  
+- **Вызвать `/api/contract/check-sign`** → **если `needSign == true`** → **показать кнопку «Подписать контракт»**  
+
+б) **При клике «Подписать»:**  
+- **EIP-712 подпись** → **MetaMask «Sign»** → **после успеха → переход к списанию**  
+
+в) **При клике «Запустить торговлю»:**  
+- **Вызвать `/api/contract/execute`** → **только если `isSigned == true`** → **иначе alert «Сначала подпишите контракт»`**  
+
+### 4. SMART-CONTRACT (добавить, если нет)  
+а) **Mapping:** `mapping(address => bool) public isSigned;`  
+б) **Функция:** `function signContract() external { require(!isSigned[msg.sender], "Already signed"); isSigned[msg.sender] = true; emit ContractSigned(msg.sender); }`  
+в) **Модификатор:** `modifier onlySigned() { require(isSigned[msg.sender], "Contract not signed"); _; }` → **использовать в `execute()`**  
+
+### 5. ИТОГ  
+- **Подпись: 1 окно MetaMask**  
+- **Списание: только после успешной подписи**  
+- **Баланс не трогается, если подписи нет**  
+
+**Готово!** **Автодеплой теперь подписной** – **списание происходит только после успешной подписи контракта**.

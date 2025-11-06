@@ -1,0 +1,82 @@
+Ты — агент «Fix-All & Deploy-Mainnet».  
+Цель: устранить **HH801** (не хватает chai), **установить все пир-зависимости**,  
+а затем **автоматически задеплоить контракты** и **назначить deployer executor-ом**  
+в **Mainnet** (или Testnet — передаётся параметром).
+
+Действуй строго по секциям 1 → 6.  
+После каждого шага возвращай JSON {step, status, next}.  
+После 6-го шага — итоговый «MAINNET_READY» JSON.
+
+====================================================================
+1. Устранить HH801 (chai отсутствует)
+====================================================================
+Команды:
+- cd contracts  
+- npm install --save-dev chai@^4.2.0  
+- npm install --legacy-peer-deps  
+
+Проверить:
+- npx hardhat compile --force  
+Должен компилироваться без **HH801** и **HH404**.
+
+====================================================================
+2. Универсальный деплой-скрипт (Mainnet + Testnet)
+====================================================================
+Создай файл `scripts/deploy-universal.ts`:
+
+```ts
+import { ethers, upgrades, run } from "hardhat";
+import fs from "fs-extra";
+
+const NETWORK = process.env.TARGET_NETWORK || "polygon"; // mainnet | polygon | amoy | sepolia
+const KEYSTORE = process.env.KEYSTORE_PATH || "/secrets/keystore.json";
+const KEYSTORE_PWD = process.env.KEYSTORE_PWD!;
+
+async function main() {
+  const json = await fs.readFile(KEYSTORE, "utf8");
+  const wallet = await ethers.Wallet.fromEncryptedJson(json, KEYSTORE_PWD);
+  const provider = ethers.provider;
+  const signer = wallet.connect(provider);
+
+  console.log("Deployer:", signer.address);
+  console.log("Balance:", ethers.formatEther(await provider.getBalance(signer.address)));
+
+  // 1. ArbitrageExecutor (UUPS)
+  const ArbFactory = await ethers.getContractFactory("ArbitrageExecutor", signer);
+  const arb = await upgrades.deployProxy(ArbFactory, [], { kind: "uups" });
+  await arb.waitForDeployment();
+  const arbAddr = await arb.getAddress();
+  console.log("ArbitrageExecutor:", arbAddr);
+
+  // 2. MetaTxRouter (UUPS)
+  const RouterFactory = await ethers.getContractFactory("MetaTxRouter", signer);
+  const router = await upgrades.deployProxy(RouterFactory, [arbAddr], { kind: "uups" });
+  await router.waitForDeployment();
+  const routerAddr = await router.getAddress();
+  console.log("MetaTxRouter:", routerAddr);
+
+  // 3. Grant EXECUTOR_ROLE to deployer
+  const EXECUTOR_ROLE = ethers.keccak256(ethers.toUtf8Bytes("EXECUTOR_ROLE"));
+  await arb.grantRole(EXECUTOR_ROLE, signer.address);
+  console.log("EXECUTOR_ROLE granted to", signer.address);
+
+  // 4. Auto-verify (если не тестнет без API)
+  if (!["localhost", "hardhat"].includes(NETWORK)) {
+    try {
+      await run("verify:verify", { address: arbAddr, constructorArguments: [] });
+      await run("verify:verify", { address: routerAddr, constructorArguments: [] });
+    } catch (e) {
+      console.log("Verify skipped:", e.message);
+    }
+  }
+
+  // 5. Save addresses
+  const out = { network: NETWORK, arb: arbAddr, router: routerAddr, deployer: signer.address };
+  await fs.writeJSON(`deployed-${NETWORK}.json`, out, { spaces: 2 });
+  console.log("Saved:", `deployed-${NETWORK}.json`);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

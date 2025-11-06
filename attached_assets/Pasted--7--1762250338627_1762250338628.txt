@@ -1,0 +1,52 @@
+--------------------------------------------------------
+ШАГ 7  Исправление смарт-контрактов
+--------------------------------------------------------
+7.4  Запустите: forge fmt && forge build && forge test -vvv  
+     Все тесты должны пройти ≥ 95 % покрытия.  
+--------------------------------------------------------
+ШАГ 8  Хуки для реальной торговли
+--------------------------------------------------------
+8.1  Создайте server/src/trading/executeLive.ts  
+     - подключитесь к Redis каналу `opportunity_detected`  
+     - используйте шаблон flash-loan Aave V3 mainnet pool  
+     - подпишите транзакцию через Ledger (нет частного ключа)  
+     - автоматически остановите, если equity < 90 % или dailyLoss > limit  
+8.2  Добавьте PM2 ecosystem: ecosystem.config.js  
+     - watch: true, max_restarts: 5, min_uptime: 30s  
+8.3  Запустите: pm2 start ecosystem.config.js --env production  
+--------------------------------------------------------
+ШАГ 9  Финальный интеграционный тест
+--------------------------------------------------------
+9.1  Внесите 0.1 ETH в FlashbotVault через UI MetaMask Office.  
+9.2  Запустите тестовую возможность (POST /test/opportunity).  
+9.3  Убедитесь, что:  
+     - транзакция майнится < 30 с  
+     - прибыль > 0.001 ETH  
+     - баланс UI обновляется за 8 с  
+9.4  Сгенерируйте отчет: scripts/profit-report.ts (CSV).  
+--------------------------------------------------------
+ШАГ 10  Чеклист безопасности
+--------------------------------------------------------
+10.1  slither . --exclude-dependencies --exclude-informational \  
+       --json slither-report.json  
+       High == 0.  
+10.2  forge coverage --report lcov  
+       Lines ≥ 95 %.  
+10.3  npm audit --production  
+       Critical == 0.  
+--------------------------------------------------------
+ШАГ 11  Коммит и тегирование
+--------------------------------------------------------
+11.1  git add . && git commit -m "release: v1.0.0-mainnet-ready"  
+11.2  git tag -a v1.0.0 -m "MetaMask Office + auto-deploy + live trading"  
+11.3  git push origin main --tags  
+--------------------------------------------------------
+ШАГ 12  Итоговый отчет
+--------------------------------------------------------
+12.1  Напечатайте в консоль:  
+     "Trading is LIVE. MetaMask Office balance auto-refreshes every 4 s.  
+      Zero-manual-sign deployment TZ written to docs/TZ-ZERO-SIGN-DEPLOY.md.  
+      Ledger signs only once per upgrade. All contracts verified."  
+--------------------------------------------------------
+Конец промпта. Начните с ШАГА 7.4.
+--------------------------------------------------------

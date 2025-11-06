@@ -1,0 +1,124 @@
+
+Вы являетесь агентом DevOps для автотрейдинга.  
+Сеть: Ethereum main-net  
+Цель: полная готовность к производственному использованию для торговли в разделе «MetaMask Office» с автоматическим обновлением баланса и без ручной подписи контракта.
+
+Общие правила  
+- Работайте строго пошагово; не пропускайте шаги.  
+- После каждого шага напечатайте ровно одну строку:  
+  ✅ DONE <N>  
+  или  
+  ❌ FAIL <N> + полный stderr  
+- Остановитесь на первом ❌ и ждите human fix.  
+- Используйте только следующие инструменты: bash, npm, forge, hardhat, cast, jq, pm2, git, slither, ethers@v6, chromium --headless, foundry fmt.  
+- Никогда не показывайте частные ключи в логах; замените их на ***.
+
+--------------------------------------------------------
+ШАГ 1  Подготовка среды и секреты
+--------------------------------------------------------
+1.1  Клонируйте репозиторий (если папка отсутствует):  
+     git clone https://github.com/thstt18-ai/tthss1.git ~/tthss1  
+1.2  cd ~/tthss1 && cp .env.example .env  
+1.3  Вставьте в .env (скройте в логах):  
+     PRIVATE_KEY=***  
+     ETH_RPC_URL=https://eth-mainnet.g.alchemy.com/v2/***  
+     FLASHBOTS_AUTH_KEY=***  
+     GEMINI_API_KEY=***  
+     PM2_SECRET_KEY=***  
+1.4  echo "ETHERSCAN_API_KEY=***" >> .env  
+1.5  npm ci --silent  
+1.6  forge install --no-commit  
+1.7  npx hardhat compile  
+1.8  git add .env && git update-index --skip-worktree .env  
+--------------------------------------------------------
+ШАГ 2  Обмен USDT→ETH и POL→ETH для оплаты газа
+--------------------------------------------------------
+2.1  Создайте скрипт scripts/mm-swap-gas.ts  
+     - используйте ethers@v6 + 1inch API v5.2  
+     - продайте 95 % баланса USDT  
+     - продайте 100 % баланса POL  
+     - minReturn >= 99 % (слайд 1 %)  
+     - tx.type = 2 (EIP-1559)  
+     - gasLimit оцените через eth_estimateGas + 20 %  
+2.2  Запустите: npx hardhat run scripts/mm-swap-gas.ts --network mainnet  
+2.3  Убедитесь, что итоговый баланс ETH > 0.05 ETH (выведите баланс).  
+--------------------------------------------------------
+ШАГ 3  Исправление ошибки сброса баланса в MetaMask Office
+--------------------------------------------------------
+3.1  Откройте файл: client/src/pages/MetaMaskOffice.tsx  
+3.2  Замените ручное опрос `window.ethereum` на:  
+     - wagmi@v2 useBalance + useBlockNumber  
+     - refetchInterval = 4_000 мс  
+     - staleTime = 2_000 мс  
+     - cacheTime = 10_000 мс  
+3.3  Добавьте fallback RPC список (Alchemy, Infura, Ankr) через ethers@v6 FallbackProvider.  
+3.4  Добавьте useEffect, который force-refetch при переключении сети.  
+3.5  Соберите проект: npm run build:ui (должен завершиться с кодом 0).  
+3.6  Тест в безголовом режиме:  
+     chromium --headless --disable-gpu \  
+       http://localhost:3000/metamask-office  
+     Подождите 15 с, сделайте снимок экрана поля баланса, убедитесь, что нет мигания «$0.00».  
+--------------------------------------------------------
+ШАГ 4  Диагностика ошибки автоподписи контракта
+--------------------------------------------------------
+4.1  grep -r "autocontract-sign" .  → сохраните список путей  
+4.2  Откройте каждый файл; замените каждое  
+     `signer.signMessage(plaintext)`  
+     на  
+     `signer.signTypedData(domain, types, value)`  
+     (EIP-712) для избежания ошибки MetaMask «personal message».  
+4.3  Пересоберите проект; slither должен пройти без High issues.  
+--------------------------------------------------------
+ШАГ 5  Аудит настроек автодеплоя
+--------------------------------------------------------
+5.1  Откройте hardhat.config.ts → networks.mainnet  
+     - убедитесь, что `accounts: [PRIVATE_KEY]`  
+     - убедитесь, что `gasPrice: "auto"`  
+     - добавьте `timeoutBlocks: 200`  
+5.2  Создайте задачу деплоя: tasks/auto-deploy.ts  
+     - используйте `deterministic` CREATE2 фабрику  
+     - salt = keccak256("tthss1-v1.0.0")  
+     - автоматически верифицируйте на Etherscan  
+5.3  Запустите локальный форк тест:  
+     npx hardhat node --fork $ETH_RPC_URL  
+     npx hardhat run scripts/deploy-local.ts --network localhost  
+     Убедитесь, что все 3 контракта развернуты + верифицированы.  
+--------------------------------------------------------
+ШАГ 6  ТЗ для развертывания без ручной подписи (человекочитаемый)
+--------------------------------------------------------
+Напишите файл docs/TZ-ZERO-SIGN-DEPLOY.md с:
+
+A. Предварительные требования  
+   - Ledger подключен, blind-signing ВКЛ, ETH приложение v1.10+.  
+   - ENV LEDGER_derivation_path установлен.  
+   - Ledger Live закрыт (конфликт порта 9999).  
+
+B. Процесс деплоя  
+   1. `npx hardhat run scripts/00-deploy-deterministic.ts --network mainnet`  
+   2. Задача автоматически вычисляет адрес off-chain; показывает пользователю.  
+   3. Пользователь отправляет 0.05 ETH на предсказанный адрес (газовый бак).  
+   4. Задача транслирует CREATE2 деплой транзакцию; Ledger подписывает один раз.  
+   5. Задача автоматически верифицирует исходный код на Etherscan (API ключ).  
+   6. Задача передает владение Gnosis Safe 3-of-5.  
+
+C. План отката  
+   - `scripts/01-rollback.ts` уничтожает имплементацию через `selfdestruct` (только владелец).  
+   - UUPS апгрейдабельный, новая имплементация развернута с тем же salt+1.  
+
+D. CI/CD  
+   - GitHub Action `.github/workflows/deploy.yml`  
+   - Запускается только на тегированном релизе; требует 2 одобрения.  
+   - Использует OpenZeppelin Defender Relay для мета-транзакции (нет частного ключа в CI).  
+--------------------------------------------------------
+ШАГ 7  Исправление смарт-контрактов
+--------------------------------------------------------
+7.1  contracts/ArbitrageExecutor.sol  
+     - добавьте ReentrancyGuard (@openzeppelin/contracts/security)  
+     - добавьте Pausable с onlyOwner  
+     - замените `transfer` → `call{value: ""}`  
+7.2  contracts/FlashbotVault.sol  
+     - добавьте событие `Withdraw(address to, uint amount)`  
+     - добавьте лимит: максимум 10 % от vault за блок (rateLimit)  
+7.3  contracts/MetaTxRouter.sol  
+     - добавьте EIP-2771 trusted forwarder setter  
+     - добавьте `relayerWhitelist` mapping  

@@ -1,0 +1,59 @@
+### Раздел: Устранение ошибки автодеплоя на Polygon mainnet (EVM-only режим)
+
+#### Шаг 1: Фикс компиляции
+1.1. Убедитесь, что override-список в ArbitrageExecutor.sol содержит только контракты, которые реально наследуются:
+    override(ContextUpgradeable, ERC2771ContextUpgradeable)
+1.2. Удалите любые упоминания abstract contract Context (не Upgradeable) из override-списка.
+1.3. Пересоберите:
+    npx hardhat compile --force
+
+#### Шаг 2: Настройка Polygon mainnet в hardhat.config.ts
+2.1. Добавьте сеть polygon (без привязки к Polygon-specific токенам):
+    polygon: {
+      url: process.env.MAINNET_RPC_URL || "https://polygon-rpc.com",
+      chainId: 137,
+      gasPrice: "auto",
+      accounts: [process.env.PRIVATE_KEY],
+    }
+2.2. Убедитесь, что переменная MAINNET_RPC_URL содержит любой бесплатный 137-chain RPC (Alchemy, Infura, PublicNode, Ankr без API-ключа).
+
+#### Шаг 3: Локальный форк Polygon mainnet
+3.1. Запустите форк 137-chain:
+    npx hardhat node --fork $(grep MAINNET_RPC_URL .env | cut -d '=' -f2) --chain-id 137
+3.2. В отдельном терминале:
+    npx hardhat run scripts/deploy.ts --network localhost
+
+#### Шаг 4: Проверка развёртывания на форке
+4.1. Скрипт должен вывести адрес контракта и хэш транзакции.
+4.2. Убедитесь, что код контракта отображается в explorer (https://polygonscan.com/address/<адрес>#code).
+4.3. Проверьте owner и переменные состояния через cast:
+    cast call <адрес> "owner()(address)" --rpc-url localhost:8545
+
+#### Шаг 5: Автодеплой на Polygon mainnet
+5.1. Убедитесь, что баланс деплоера ≥ 0.5 MATIC.
+5.2. Запустите без Polygon-specific логики:
+    npx hardhat run scripts/deploy.ts --network polygon
+5.3. Скрипт сам верифицирует контракт на polygonscan (если добавлен POLYGONSCAN_API_KEY).
+
+#### Шаг 6: Пост-деплой чек-лист
+6.1. Сохраните адрес контракта в .env: DEPLOYED_CONTRACT=<адрес>
+6.2. Проверьте верификацию: npx hardhat verify <адрес> --network polygon
+6.3. Проведите тестовый вызов:
+    cast send <адрес> "pause()" --private-key $PRIVATE_KEY --rpc-url https://polygon-rpc.com
+6.4. Убедитесь, что событие Pause распознано в explorer.
+
+#### Шаг 7: Документация
+7.1. Добавьте в docs/deploy-polygon.md:
+    - Команда деплоя
+    - Адрес контракта
+    - Хэш транзакции
+    - Ссылку на explorer
+7.2. Обновите docs/checklist.md: поставьте галочку «Polygon mainnet deployed».
+
+### Следующий шаг
+- Исправьте override-список и пересоберите контракт.
+- Запустите форк Polygon mainnet и убедитесь в успешном развёртывании.
+- Выполните автодеплой на Polygon mainnet и сохраните адрес контракта.
+- Проведите верификацию и тестовый вызов.
+
+После успешного деплоя система готова к торговле на Polygon mainnet без привязки к Polygon-специфичным модулям. 🚀
